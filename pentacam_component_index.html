@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="referrer" content="no-referrer" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="
+      default-src 'self';
+      script-src 'self' https://cdn.jsdelivr.net 'unsafe-eval';
+      worker-src 'self' blob: https://cdn.jsdelivr.net;
+      connect-src 'self' blob: data: https://cdn.jsdelivr.net https://tessdata.projectnaptha.com;
+      img-src 'self' blob: data:;
+      style-src 'self' 'unsafe-inline';
+      font-src 'self' data:;
+      object-src 'none';
+      base-uri 'self';
+      form-action 'none';
+    "
+  />
+  <title>Pentacam ZIP → NKPI</title>
+  <link rel="stylesheet" href="styles.css" />
+
+  <!-- Pinned browser libraries. Selected files are never POSTed by this application. -->
+  <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@7.0.0/dist/tesseract.min.js"></script>
+  <script src="streamlit_bridge.js"></script>
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <header class="hero">
+    <div class="hero-inner">
+      <div>
+        <div class="eyebrow">Northwestern KCN Research Prototype</div>
+        <h1>Pentacam ZIP → NKPI</h1>
+        <p>
+          Process Continuum ZIP files locally in your browser, confirm the extracted values, and send only the six numeric measurements per eye to the NKPI model below.
+        </p>
+      </div>
+      <div class="local-badge" title="The selected ZIP is read by browser JavaScript. The application has no upload endpoint.">
+        <span class="status-dot"></span>
+        Local browser processing
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="card privacy-card">
+      <h2>Local privacy boundary</h2>
+      <ol class="workflow">
+        <li>Choose the original Continuum ZIP on the Northwestern laptop.</li>
+        <li>The browser reads the images locally and extracts the six model values for OD and OS.</li>
+        <li>You verify and edit every value.</li>
+        <li>The tool creates a small structured payload containing no name, MRN, DOB, exact dates/times, filenames, or images.</li>
+        <li>Only the confirmed numeric payload is passed to the calculator on this same page.</li>
+      </ol>
+      <div class="notice">
+        The ZIP is selected inside this browser component. It is processed in browser memory and is never returned to the Streamlit Python backend. Only the confirmed numeric fields are returned.
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="section-head">
+        <div>
+          <div class="step-number">1</div>
+          <h2>Choose analysis type</h2>
+        </div>
+      </div>
+
+      <div class="segmented" role="radiogroup" aria-label="Analysis type">
+        <label>
+          <input type="radio" name="mode" value="baseline" checked />
+          <span>Single visit / baseline</span>
+        </label>
+        <label>
+          <input type="radio" name="mode" value="longitudinal" />
+          <span>Two visits / longitudinal</span>
+        </label>
+      </div>
+
+      <div class="form-grid two">
+        <label class="field">
+          <span>Deidentified case code</span>
+          <input id="caseId" type="text" autocomplete="off" />
+          <small>Random by default. Do not use a name, MRN, DOB, or initials.</small>
+        </label>
+
+        <label class="field">
+          <span>Age at baseline examination</span>
+          <input id="age" type="number" min="1" max="100" step="1" value="25" />
+          <small>Age is entered manually and included in the deidentified JSON.</small>
+        </label>
+      </div>
+
+      <div id="baselineUploads" class="upload-zone-wrap">
+        <label class="upload-zone">
+          <input id="baselineZip" type="file" accept=".zip,application/zip" />
+          <span class="upload-icon">ZIP</span>
+          <strong>Select Continuum ZIP</strong>
+          <span>Supports current PdfReport filenames and older/history exports. Current filenames use the fast path; older formats are identified locally by report title.</span>
+        </label>
+      </div>
+
+      <div id="longitudinalUploads" class="form-grid two hidden">
+        <label class="upload-zone compact">
+          <input id="earlierZip" type="file" accept=".zip,application/zip" />
+          <span class="upload-icon">1</span>
+          <strong>Visit ZIP A</strong>
+          <span>Upload order does not matter; visits are sorted by date locally.</span>
+        </label>
+        <label class="upload-zone compact">
+          <input id="laterZip" type="file" accept=".zip,application/zip" />
+          <span class="upload-icon">2</span>
+          <strong>Visit ZIP B</strong>
+          <span>Upload order does not matter; visits are sorted by date locally.</span>
+        </label>
+      </div>
+
+      <button id="processButton" class="primary-button" type="button">
+        Process Pentacam ZIP — Resilient Paired-Eye Mode
+      </button>
+
+      <div id="progressArea" class="progress-area hidden" aria-live="polite">
+        <div class="progress-row">
+          <strong id="progressLabel">Preparing OCR…</strong>
+          <span id="progressPercent">0%</span>
+        </div>
+        <div class="progress-track">
+          <div id="progressBar" class="progress-fill"></div>
+        </div>
+        <div id="progressDetail" class="muted"></div>
+      </div>
+
+      <div id="errorBox" class="alert error hidden" role="alert"></div>
+    </section>
+
+    <section id="detectedSection" class="card hidden">
+      <div class="section-head">
+        <div>
+          <div class="step-number">2</div>
+          <h2>Detected studies</h2>
+        </div>
+      </div>
+      <div id="detectedSummary"></div>
+    </section>
+
+    <section id="reviewSection" class="card hidden">
+      <div class="section-head">
+        <div>
+          <div class="step-number">3</div>
+          <h2>Review extracted values and source pages</h2>
+        </div>
+      </div>
+      <p class="muted">
+        A/ARC and B/PRC are read from their exact KC-Staging fields. C is cross-checked in the ABC field, the duplicate Topometric thinnest-pachy field, and the Belin panel. Kmax is cross-checked between Topometric/KC-Staging and Belin/Ambrósio. BAD-D is read from the exact final D box. Printed ARTmax is cross-checked against C ÷ PPImax. Every final value remains editable.
+      </p>
+      <div id="reviewContent"></div>
+
+      <label class="confirmation">
+        <input id="confirmValues" type="checkbox" />
+        <span>
+          I compared the extracted values with the Pentacam reports and confirmed
+          that they are correct.
+        </span>
+      </label>
+    </section>
+
+    <section id="exportSection" class="card hidden">
+      <div class="section-head">
+        <div>
+          <div class="step-number">4</div>
+          <h2>Ready to calculate</h2>
+        </div>
+      </div>
+      <div class="success-banner">
+        The payload excludes report images, original filenames, name, MRN, DOB, and exact scan date/time.
+      </div>
+      <div id="payloadSummary" class="notice"></div>
+      <details class="payload-details">
+        <summary>View deidentified numeric payload</summary>
+        <textarea id="jsonOutput" readonly spellcheck="false"></textarea>
+      </details>
+      <div class="button-row">
+        <button id="sendButton" class="primary-button" type="button">Calculate NKPI now</button>
+        <button id="clearButton" class="ghost-button" type="button">Next patient / clear</button>
+      </div>
+      <p id="sendStatus" class="muted" aria-live="polite"></p>
+    </section>
+
+    <section class="card technical-card">
+      <details>
+        <summary>Technical and privacy details</summary>
+        <ul>
+          <li>The page is a static HTML/JavaScript application and contains no form submission or patient-file upload code.</li>
+          <li>JSZip opens the archive in browser memory.</li>
+          <li>Tesseract.js performs OCR through WebAssembly in the browser.</li>
+          <li>The first OCR use downloads the English recognition model and may take longer; the browser normally caches it.</li>
+          <li>Exact dates are used locally only to calculate visit order and scan interval. Exact dates are not exported.</li>
+          <li>Click Next patient / clear after the case is complete to remove the selected files and temporary source-page previews from the component.</li>
+        </ul>
+      </details>
+    </section>
+  </main>
+
+  <footer>
+    NKPI Pentacam ZIP → NKPI • Version 2.4 • Research prototype
+  </footer>
+
+  <canvas id="scratchCanvas" class="hidden-canvas"></canvas>
+</body>
+</html>
